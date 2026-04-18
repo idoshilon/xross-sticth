@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StitchGen</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f7f7f9; color: #222; margin: 0; padding: 32px 16px;
+    }
+    .container { max-width: 620px; margin: 0 auto; }
+    h1 { margin-top: 0; font-size: 24px; }
+    section { background: #fff; border: 1px solid #e2e2e8; border-radius: 8px; padding: 24px; margin-bottom: 16px; }
+    .drop-zone {
+      border: 2px dashed #bbb; border-radius: 8px; padding: 40px; text-align: center;
+      cursor: pointer; transition: border-color 0.15s, background 0.15s;
+    }
+    .drop-zone.drag { border-color: #3a8dd9; background: #eaf3fb; }
+    .drop-zone input[type=file] { display: none; }
+    .preview img { max-width: 100%; max-height: 220px; border: 1px solid #ddd; margin-top: 12px; }
+    .preview .filename { margin-top: 8px; font-size: 13px; color: #555; }
+    .field { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+    .field label { flex: 0 0 140px; font-size: 14px; }
+    .field input[type=number], .field input[type=range] { flex: 1; }
+    .field .value { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+    button {
+      font: inherit; padding: 10px 16px; border-radius: 6px; border: 1px solid #3a8dd9;
+      background: #3a8dd9; color: #fff; cursor: pointer; margin-right: 8px;
+    }
+    button.secondary { background: #fff; color: #3a8dd9; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .err { color: #b00020; margin-top: 12px; }
+    .est { margin: 16px 0; font-size: 14px; color: #555; }
+    .status { margin-top: 16px; font-size: 14px; color: #3a8dd9; }
+    .spinner {
+      width: 24px; height: 24px; border: 3px solid #e6e6ee; border-top-color: #3a8dd9;
+      border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block; vertical-align: middle; margin-right: 8px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>StitchGen</h1>
+
+    <section id="step1">
+      <h2>1. Upload an image</h2>
+      <div class="drop-zone" id="dropZone">
+        <p>Drag &amp; drop an image here, or click to browse</p>
+        <input type="file" id="fileInput" accept="image/*" />
+      </div>
+      <div class="preview" id="preview" hidden>
+        <img id="previewImg" alt="preview" />
+        <div class="filename" id="filename"></div>
+      </div>
+      <div class="err" id="uploadErr" hidden></div>
+      <div style="margin-top: 16px;">
+        <button id="toStep2" disabled>Next</button>
+      </div>
+    </section>
+
+    <section id="step2" hidden>
+      <h2>2. Configure</h2>
+      <div class="field">
+        <label for="widthInput">Grid Width</label>
+        <input type="number" id="widthInput" min="20" max="300" value="80" />
+      </div>
+      <div class="field">
+        <label for="heightInput">Grid Height</label>
+        <input type="number" id="heightInput" min="20" max="300" value="80" />
+      </div>
+      <div class="field">
+        <label for="colorsInput">Colors</label>
+        <input type="range" id="colorsInput" min="2" max="50" value="16" />
+        <span class="value" id="colorsValue">16</span>
+      </div>
+      <div class="est" id="estimate"></div>
+      <button id="backTo1" class="secondary">Back</button>
+      <button id="generate">Generate PDF</button>
+    </section>
+
+    <section id="step3" hidden>
+      <h2>3. Result</h2>
+      <div id="processing" aria-live="polite" hidden>
+        <span class="spinner"></span>
+        <span id="statusMsg">Resizing image…</span>
+      </div>
+      <div id="success" hidden>
+        <p>Done! Download started.</p>
+        <button id="startOverSuccess">Start Over</button>
+      </div>
+      <div id="failure" hidden>
+        <p class="err" id="errMsg"></p>
+        <button id="tryAgain">Try Again</button>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const state = {
+      step: 1,
+      file: null,
+      previewUrl: null,
+      width: 80,
+      height: 80,
+      colors: 16,
+      status: 'idle',
+      errorMessage: null,
+    }
+
+    const $ = (id) => document.getElementById(id)
+    const els = {
+      step1: $('step1'), step2: $('step2'), step3: $('step3'),
+      dropZone: $('dropZone'), fileInput: $('fileInput'),
+      preview: $('preview'), previewImg: $('previewImg'), filename: $('filename'),
+      uploadErr: $('uploadErr'),
+      toStep2: $('toStep2'),
+      widthInput: $('widthInput'), heightInput: $('heightInput'),
+      colorsInput: $('colorsInput'), colorsValue: $('colorsValue'),
+      estimate: $('estimate'),
+      backTo1: $('backTo1'), generate: $('generate'),
+      processing: $('processing'), statusMsg: $('statusMsg'),
+      success: $('success'), startOverSuccess: $('startOverSuccess'),
+      failure: $('failure'), errMsg: $('errMsg'), tryAgain: $('tryAgain'),
+    }
+
+    function setState(patch) { Object.assign(state, patch); render() }
+
+    function render() {
+      els.step1.hidden = state.step !== 1
+      els.step2.hidden = state.step !== 2
+      els.step3.hidden = state.step !== 3
+
+      if (state.file && state.previewUrl) {
+        els.preview.hidden = false
+        els.previewImg.src = state.previewUrl
+        els.filename.textContent = state.file.name
+      } else {
+        els.preview.hidden = true
+      }
+      els.toStep2.disabled = !state.file
+
+      els.widthInput.value = state.width
+      els.heightInput.value = state.height
+      els.colorsInput.value = state.colors
+      els.colorsValue.textContent = state.colors
+      els.estimate.textContent = 'Your PDF will have approximately ' + estimatePages() + ' pages.'
+
+      els.processing.hidden = state.status !== 'processing'
+      els.success.hidden = state.status !== 'success'
+      els.failure.hidden = state.status !== 'error'
+      if (state.errorMessage) els.errMsg.textContent = state.errorMessage
+    }
+
+    function estimatePages() {
+      const tilesX = Math.ceil(state.width / 80)
+      const tilesY = Math.ceil(state.height / 80)
+      const tiles = tilesX * tilesY
+      return 2 + (tiles === 1 ? 0 : 2 * tiles) + 1
+    }
+
+    function handleFile(file) {
+      els.uploadErr.hidden = true
+      if (!file.type.startsWith('image/')) {
+        els.uploadErr.textContent = 'Please select an image file.'
+        els.uploadErr.hidden = false
+        return
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        els.uploadErr.textContent = 'File too large. Maximum 10MB.'
+        els.uploadErr.hidden = false
+        return
+      }
+      if (state.previewUrl) URL.revokeObjectURL(state.previewUrl)
+      setState({ file, previewUrl: URL.createObjectURL(file) })
+    }
+
+    els.dropZone.addEventListener('click', () => els.fileInput.click())
+    els.fileInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files[0]) handleFile(e.target.files[0])
+    })
+    els.dropZone.addEventListener('dragover', (e) => { e.preventDefault(); els.dropZone.classList.add('drag') })
+    els.dropZone.addEventListener('dragleave', () => els.dropZone.classList.remove('drag'))
+    els.dropZone.addEventListener('drop', (e) => {
+      e.preventDefault(); els.dropZone.classList.remove('drag')
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0])
+    })
+    els.toStep2.addEventListener('click', () => setState({ step: 2 }))
+
+    els.widthInput.addEventListener('input', (e) => setState({ width: clampInt(e.target.value, 20, 300, 80) }))
+    els.heightInput.addEventListener('input', (e) => setState({ height: clampInt(e.target.value, 20, 300, 80) }))
+    els.colorsInput.addEventListener('input', (e) => setState({ colors: clampInt(e.target.value, 2, 50, 16) }))
+    els.backTo1.addEventListener('click', () => setState({ step: 1 }))
+    els.generate.addEventListener('click', submit)
+
+    function clampInt(v, lo, hi, fallback) {
+      const n = parseInt(v, 10)
+      if (!Number.isFinite(n)) return fallback
+      return Math.min(hi, Math.max(lo, n))
+    }
+
+    let statusTimer = null
+    async function submit() {
+      setState({ step: 3, status: 'processing', errorMessage: null })
+
+      const messages = ['Resizing image…', 'Quantizing colors…', 'Generating charts…', 'Building PDF…']
+      let idx = 0
+      els.statusMsg.textContent = messages[idx]
+      statusTimer = setInterval(() => {
+        if (idx < messages.length - 1) {
+          idx++
+          els.statusMsg.textContent = messages[idx]
+        } else {
+          clearInterval(statusTimer); statusTimer = null
+        }
+      }, 1500)
+
+      const fd = new FormData()
+      fd.append('image', state.file)
+      fd.append('width', state.width)
+      fd.append('height', state.height)
+      fd.append('colors', state.colors)
+
+      try {
+        const res = await fetch('/api/generate', { method: 'POST', body: fd })
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ message: 'Unknown error' }))
+          throw new Error(err.message)
+        }
+        const blob = await res.blob()
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = 'crossstitch-chart.pdf'
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        URL.revokeObjectURL(url)
+        setState({ status: 'success' })
+      } catch (e) {
+        setState({ status: 'error', errorMessage: e.message || String(e) })
+      } finally {
+        if (statusTimer) { clearInterval(statusTimer); statusTimer = null }
+      }
+    }
+
+    els.startOverSuccess.addEventListener('click', () => {
+      if (state.previewUrl) URL.revokeObjectURL(state.previewUrl)
+      Object.assign(state, { step: 1, file: null, previewUrl: null, width: 80, height: 80, colors: 16, status: 'idle', errorMessage: null })
+      els.fileInput.value = ''
+      render()
+    })
+    els.tryAgain.addEventListener('click', () => setState({ step: 2, status: 'idle', errorMessage: null }))
+
+    render()
+  </script>
+</body>
+</html>
